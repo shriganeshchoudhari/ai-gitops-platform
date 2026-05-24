@@ -1,0 +1,250 @@
+# =============================================================================
+# AIOps Engine — Kubernetes Deployment Manifest
+# Full production configuration with RBAC, HPA, PDB, Ingress
+# =============================================================================
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-engine
+  namespace: aiops
+  labels:
+    app.kubernetes.io/name: aiops-engine
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/part-of: ai-gitops-platform
+    app.kubernetes.io/component: aiops
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiops-engine
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aiops-engine
+        app.kubernetes.io/version: "1.0.0"
+        version: stable
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: aiops-engine
+      automountServiceAccountToken: true    # Required for K8s API calls
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: aiops-engine
+
+      containers:
+        - name: aiops-engine
+          image: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/aiops-engine:IMAGE_TAG
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          env:
+            - name: LLM_PROVIDER
+              value: "openai"
+            - name: OPENAI_MODEL
+              value: "gpt-4o"
+            - name: K8S_IN_CLUSTER
+              value: "true"
+            - name: AUTO_REMEDIATION_ENABLED
+              value: "true"
+            - name: REMEDIATION_DRY_RUN
+              value: "false"
+            - name: LOG_LEVEL
+              value: "INFO"
+            - name: PROMETHEUS_URL
+              value: "http://prometheus-operated.monitoring.svc.cluster.local:9090"
+            - name: LOKI_URL
+              value: "http://loki.monitoring.svc.cluster.local:3100"
+            - name: CHROMA_HOST
+              value: "chromadb.aiops.svc.cluster.local"
+            - name: REDIS_URL
+              value: "redis://redis-master.aiops.svc.cluster.local:6379"
+            - name: ALERTMANAGER_URL
+              value: "http://alertmanager-operated.monitoring.svc.cluster.local:9093"
+          envFrom:
+            - secretRef:
+                name: aiops-engine-secrets
+
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            successThreshold: 1
+            failureThreshold: 3
+            timeoutSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health/live
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+            timeoutSeconds: 10
+
+          startupProbe:
+            httpGet:
+              path: /api/v1/health/startup
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 30    # 30 * 10s = 5 min startup window
+            timeoutSeconds: 5
+
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 2Gi    # LLM responses can be large
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: models
+              mountPath: /app/models
+
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: models
+          emptyDir:
+            sizeLimit: 1Gi
+
+      terminationGracePeriodSeconds: 60
+
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 80
+              preference:
+                matchExpressions:
+                  - key: role
+                    operator: In
+                    values: [application]
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-engine
+  namespace: aiops
+  labels:
+    app.kubernetes.io/name: aiops-engine
+    app.kubernetes.io/part-of: ai-gitops-platform
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8000"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: aiops-engine
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: aiops-engine
+  namespace: aiops
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: aiops-engine
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 75
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aiops-engine-pdb
+  namespace: aiops
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiops-engine
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aiops-engine
+  namespace: aiops
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: aiops-basic-auth
+    nginx.ingress.kubernetes.io/auth-realm: "AIOps Engine — Authorized Access Only"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [aiops.ai-gitops-platform.io]
+      secretName: aiops-engine-tls
+  rules:
+    - host: aiops.ai-gitops-platform.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aiops-engine
+                port:
+                  name: http

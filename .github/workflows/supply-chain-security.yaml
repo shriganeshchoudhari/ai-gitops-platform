@@ -1,0 +1,235 @@
+# =============================================================================
+# GitHub Actions: SBOM Generation & Supply Chain Security
+# Runs on every merge to main. Generates SBOMs for all images,
+# attests them with Cosign, and uploads to S3 artifact bucket.
+# =============================================================================
+
+name: Supply Chain Security
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"   # Weekly Monday 4 AM — full supply chain audit
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+  security-events: write
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # SBOM Generation for all production images
+  # ---------------------------------------------------------------------------
+  generate-sbom:
+    name: Generate SBOM — ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service:
+          - frontend
+          - auth-service
+          - payment-service
+          - notification-service
+          - aiops-engine
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Syft (SBOM generator)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+          syft version
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Generate SBOM (SPDX format)
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          syft "${IMAGE}" \
+            --output spdx-json=sbom-${{ matrix.service }}.spdx.json \
+            --output cyclonedx-json=sbom-${{ matrix.service }}.cdx.json \
+            --output table
+          echo "SBOM generated for ${{ matrix.service }}"
+
+      - name: Verify SBOM completeness
+        run: |
+          # Check SBOM has a reasonable number of packages
+          PKG_COUNT=$(jq '.packages | length' sbom-${{ matrix.service }}.spdx.json)
+          echo "Package count: ${PKG_COUNT}"
+          if [ "$PKG_COUNT" -lt "5" ]; then
+            echo "ERROR: SBOM has too few packages (${PKG_COUNT}) — may be incomplete"
+            exit 1
+          fi
+
+      - name: Attest SBOM with Cosign
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          cosign attest \
+            --key env://COSIGN_PRIVATE_KEY \
+            --type spdxjson \
+            --predicate sbom-${{ matrix.service }}.spdx.json \
+            --yes \
+            "${IMAGE}"
+          echo "SBOM attested for ${{ matrix.service }}"
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+
+      - name: Upload SBOM to S3 artifact bucket
+        run: |
+          DATE=$(date -u +%Y-%m-%d)
+          SHA="${{ github.sha }}"
+          aws s3 cp sbom-${{ matrix.service }}.spdx.json \
+            "s3://${{ secrets.ARTIFACTS_BUCKET }}/sboms/${DATE}/${{ matrix.service }}/${SHA}/sbom.spdx.json"
+          aws s3 cp sbom-${{ matrix.service }}.cdx.json \
+            "s3://${{ secrets.ARTIFACTS_BUCKET }}/sboms/${DATE}/${{ matrix.service }}/${SHA}/sbom.cdx.json"
+          echo "SBOMs uploaded to S3"
+
+      - name: Upload SBOM as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}
+          path: |
+            sbom-${{ matrix.service }}.spdx.json
+            sbom-${{ matrix.service }}.cdx.json
+          retention-days: 90
+
+  # ---------------------------------------------------------------------------
+  # License compliance check
+  # ---------------------------------------------------------------------------
+  license-scan:
+    name: License Compliance
+    runs-on: ubuntu-latest
+    needs: generate-sbom
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download SBOMs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sbom-*
+          merge-multiple: true
+
+      - name: Check for license violations
+        run: |
+          # List of approved licenses
+          APPROVED_LICENSES="MIT|Apache-2.0|BSD-2-Clause|BSD-3-Clause|ISC|Unlicense|CC0-1.0|Python-2.0|PSF-2.0"
+
+          echo "Checking license compliance..."
+          VIOLATIONS=0
+
+          for SBOM in sbom-*.spdx.json; do
+            SERVICE=$(echo $SBOM | sed 's/sbom-//; s/.spdx.json//')
+            echo "Checking $SERVICE..."
+
+            # Extract licenses from SBOM
+            jq -r '.packages[].licenseConcluded // empty' "$SBOM" | \
+            grep -vE "$APPROVED_LICENSES|NOASSERTION|NONE" | \
+            while read LICENSE; do
+              echo "VIOLATION: $SERVICE uses unapproved license: $LICENSE"
+              VIOLATIONS=$((VIOLATIONS + 1))
+            done
+          done
+
+          if [ "$VIOLATIONS" -gt "0" ]; then
+            echo "ERROR: License violations found. Review and approve or replace packages."
+            exit 1
+          fi
+          echo "✅ All licenses compliant"
+
+  # ---------------------------------------------------------------------------
+  # Supply chain provenance verification
+  # ---------------------------------------------------------------------------
+  verify-provenance:
+    name: Verify Image Provenance
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [frontend, auth-service, payment-service, notification-service, aiops-engine]
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Verify image signature
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          cosign verify \
+            --key env://COSIGN_PUBLIC_KEY \
+            "${IMAGE}" | jq '.[0] | {subject: .optional.Subject, issuer: .optional.Issuer}'
+          echo "✅ Signature verified for ${{ matrix.service }}"
+        env:
+          COSIGN_PUBLIC_KEY: ${{ secrets.COSIGN_PUBLIC_KEY }}
+
+      - name: Verify SBOM attestation exists
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          cosign verify-attestation \
+            --key env://COSIGN_PUBLIC_KEY \
+            --type spdxjson \
+            "${IMAGE}" | jq '.payload | @base64d | fromjson | .predicate | {spdxVersion, name: .name}'
+          echo "✅ SBOM attestation verified for ${{ matrix.service }}"
+        env:
+          COSIGN_PUBLIC_KEY: ${{ secrets.COSIGN_PUBLIC_KEY }}
+
+  # ---------------------------------------------------------------------------
+  # Dependency update check (weekly)
+  # ---------------------------------------------------------------------------
+  check-updates:
+    name: Check for Dependency Updates
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Python dependencies (aiops-engine)
+        run: |
+          pip install pip-audit
+          pip-audit -r services/aiops-engine/requirements.txt \
+            --format json \
+            --output pip-audit-report.json || true
+          cat pip-audit-report.json | jq '.[] | select(.vulns | length > 0)'
+
+      - name: Check Node.js dependencies (payment-service)
+        run: |
+          cd services/payment-service/src
+          npm audit --json > npm-audit-report.json || true
+          cat npm-audit-report.json | jq '.vulnerabilities | to_entries[] | select(.value.severity == "high" or .value.severity == "critical")'
+
+      - name: Report outdated packages
+        run: |
+          echo "=== Python packages audit ===" && cat pip-audit-report.json | jq length
+          echo "=== Node.js audit ===" && cat services/payment-service/src/npm-audit-report.json | jq '.metadata'
+
+      - name: Upload audit reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-reports
+          path: |
+            pip-audit-report.json
+            services/payment-service/src/npm-audit-report.json
+          retention-days: 30

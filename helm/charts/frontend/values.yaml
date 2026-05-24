@@ -1,0 +1,40 @@
+replicaCount: 2
+image:
+  repository: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/frontend
+  tag: "latest"
+  pullPolicy: Always
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+  hosts:
+    - host: ai-gitops-platform.io
+      paths: [{path: /, pathType: Prefix}]
+  tls:
+    - secretName: frontend-tls
+      hosts: [ai-gitops-platform.io]
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits:   {cpu: 200m, memory: 256Mi}
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 101
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+probes:
+  readiness: {path: /health, initialDelaySeconds: 5, periodSeconds: 10}
+  liveness:  {path: /health, initialDelaySeconds: 15, periodSeconds: 30}

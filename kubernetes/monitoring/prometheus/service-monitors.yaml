@@ -1,0 +1,157 @@
+# =============================================================================
+# Prometheus ServiceMonitors
+# Tells kube-prometheus-stack which services to scrape for metrics.
+# Each service exposes /metrics on a dedicated port.
+# =============================================================================
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: auth-service
+  namespace: monitoring
+  labels:
+    release: prometheus    # Must match kube-prometheus-stack serviceMonitorSelector
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: auth-service
+  namespaceSelector:
+    matchNames: [auth-service]
+  endpoints:
+    - port: metrics
+      interval: 15s
+      path: /metrics
+      scrapeTimeout: 10s
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: payment-service
+  namespace: monitoring
+  labels:
+    release: prometheus
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payment-service
+  namespaceSelector:
+    matchNames: [payment-service]
+  endpoints:
+    - port: metrics
+      interval: 15s
+      path: /metrics
+      scrapeTimeout: 10s
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: notification-service
+  namespace: monitoring
+  labels:
+    release: prometheus
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-service
+  namespaceSelector:
+    matchNames: [notification-service]
+  endpoints:
+    - port: http
+      interval: 30s
+      path: /metrics
+      scrapeTimeout: 10s
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: frontend
+  namespace: monitoring
+  labels:
+    release: prometheus
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend
+  namespaceSelector:
+    matchNames: [frontend]
+  endpoints:
+    - port: http
+      interval: 30s
+      path: /metrics
+      scrapeTimeout: 10s
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: aiops-engine
+  namespace: monitoring
+  labels:
+    release: prometheus
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiops-engine
+  namespaceSelector:
+    matchNames: [aiops]
+  endpoints:
+    - port: http
+      interval: 30s
+      path: /metrics
+      scrapeTimeout: 15s
+
+---
+# PrometheusRule — loads our custom alert rules into the Prometheus Operator
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platform-alert-rules
+  namespace: monitoring
+  labels:
+    release: prometheus
+    app.kubernetes.io/part-of: ai-gitops-platform
+spec:
+  groups:
+    - name: platform.slo
+      interval: 60s
+      rules:
+        - alert: ErrorBudgetBurnRateFast
+          expr: |
+            (
+              1 - (
+                sum(rate(http_requests_total{status!~"5..",namespace=~"frontend|auth-service|payment-service"}[1h]))
+                / sum(rate(http_requests_total{namespace=~"frontend|auth-service|payment-service"}[1h]))
+              )
+            ) > (1 - 0.999) * 14.4
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "Error budget burning at 14.4x rate — SLO breach imminent"
+            description: "The platform error budget is being consumed 14.4x faster than target. Immediate investigation required."
+            runbook_url: "https://runbooks.ai-gitops-platform.io/error-budget-burn"
+
+        - alert: ErrorBudgetBurnRateSlow
+          expr: |
+            (
+              1 - (
+                sum(rate(http_requests_total{status!~"5..",namespace=~"frontend|auth-service|payment-service"}[6h]))
+                / sum(rate(http_requests_total{namespace=~"frontend|auth-service|payment-service"}[6h]))
+              )
+            ) > (1 - 0.999) * 6
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "Error budget burn rate elevated (6x) over 6h window"

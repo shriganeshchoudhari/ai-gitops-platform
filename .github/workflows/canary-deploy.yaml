@@ -1,0 +1,152 @@
+# =============================================================================
+# GitHub Actions: Canary Deployment Workflow
+# Implements progressive traffic shifting: 10% → 30% → 100%
+# Uses ArgoCD Rollouts (Argo Rollouts CRD) for canary strategy
+# =============================================================================
+
+name: Canary Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Service to deploy"
+        required: true
+        type: choice
+        options: [frontend, auth-service, payment-service, notification-service, aiops-engine]
+      image_tag:
+        description: "Image tag to deploy"
+        required: true
+      canary_weight_steps:
+        description: "Canary weights (comma-separated, e.g. 10,30,100)"
+        default: "10,30,100"
+      pause_duration:
+        description: "Pause between steps in minutes"
+        default: "5"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  canary-deploy:
+    name: Canary Deploy — ${{ inputs.service }}
+    runs-on: ubuntu-latest
+    environment:
+      name: canary-${{ inputs.service }}
+      url: https://ai-gitops-platform.io
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CD_ROLE_ARN_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name ai-gitops-platform-prod
+
+      - name: Install kubectl + ArgoCD CLI
+        run: |
+          curl -LO "https://dl.k8s.io/release/v1.29.0/bin/linux/amd64/kubectl"
+          chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+          curl -sSL -o /usr/local/bin/argocd \
+            "https://github.com/argoproj/argo-cd/releases/download/v2.10.0/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+
+      - name: Login to ArgoCD
+        run: |
+          argocd login ${{ secrets.ARGOCD_SERVER_PROD }} \
+            --auth-token ${{ secrets.ARGOCD_AUTH_TOKEN_PROD }} \
+            --grpc-web
+
+      - name: Create canary deployment
+        run: |
+          SERVICE="${{ inputs.service }}"
+          TAG="${{ inputs.image_tag }}"
+          NAMESPACE="${SERVICE}"
+
+          echo "🚀 Starting canary deployment: ${SERVICE}:${TAG}"
+
+          # Patch the canary deployment with the new image
+          kubectl set image deployment/${SERVICE}-canary \
+            ${SERVICE}=ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/${SERVICE}:${TAG} \
+            -n ${NAMESPACE} --record || \
+          kubectl create deployment ${SERVICE}-canary \
+            --image=ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/${SERVICE}:${TAG} \
+            -n ${NAMESPACE}
+
+      - name: Progressive traffic shift
+        run: |
+          SERVICE="${{ inputs.service }}"
+          NAMESPACE="${SERVICE}"
+          PAUSE_MINUTES=${{ inputs.pause_duration }}
+          WEIGHTS="${{ inputs.canary_weight_steps }}"
+
+          IFS=',' read -ra WEIGHT_ARRAY <<< "$WEIGHTS"
+          for WEIGHT in "${WEIGHT_ARRAY[@]}"; do
+            echo "═══════════════════════════════════════"
+            echo "▶ Shifting ${WEIGHT}% traffic to canary"
+            echo "═══════════════════════════════════════"
+
+            # Update traffic weights via NGINX ingress annotations
+            kubectl annotate ingress ${SERVICE} -n ${NAMESPACE} \
+              "nginx.ingress.kubernetes.io/canary=true" \
+              "nginx.ingress.kubernetes.io/canary-weight=${WEIGHT}" \
+              --overwrite
+
+            if [ "$WEIGHT" != "100" ]; then
+              echo "⏳ Monitoring canary at ${WEIGHT}% for ${PAUSE_MINUTES} minutes..."
+              sleep $((PAUSE_MINUTES * 60))
+
+              # Check error rate
+              ERROR_RATE=$(curl -sf "${{ secrets.PROMETHEUS_URL }}/api/v1/query" \
+                --data-urlencode "query=sum(rate(http_requests_total{service=\"${SERVICE}\",status=~\"5..\",version=\"canary\"}[2m])) / sum(rate(http_requests_total{service=\"${SERVICE}\",version=\"canary\"}[2m]))" \
+                | jq -r '.data.result[0].value[1] // "0"')
+
+              echo "Error rate at ${WEIGHT}%: ${ERROR_RATE}"
+              if awk "BEGIN{exit !($ERROR_RATE > 0.05)}"; then
+                echo "❌ Error rate ${ERROR_RATE} exceeds 5% threshold. Aborting canary."
+                # Revert to 0%
+                kubectl annotate ingress ${SERVICE} -n ${NAMESPACE} \
+                  "nginx.ingress.kubernetes.io/canary-weight=0" --overwrite
+                exit 1
+              fi
+              echo "✅ Canary healthy at ${WEIGHT}%. Proceeding..."
+            fi
+          done
+
+          echo "✅ Canary fully promoted to 100% traffic"
+          # Remove canary annotations — traffic goes to stable
+          kubectl annotate ingress ${SERVICE} -n ${NAMESPACE} \
+            "nginx.ingress.kubernetes.io/canary-" \
+            "nginx.ingress.kubernetes.io/canary-weight-" --overwrite
+
+      - name: Promote stable deployment
+        run: |
+          SERVICE="${{ inputs.service }}"
+          TAG="${{ inputs.image_tag }}"
+          NAMESPACE="${SERVICE}"
+
+          # Update stable deployment image
+          kubectl set image deployment/${SERVICE} \
+            ${SERVICE}=ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/${SERVICE}:${TAG} \
+            -n ${NAMESPACE}
+          kubectl rollout status deployment/${SERVICE} -n ${NAMESPACE} --timeout=5m
+
+          # Clean up canary deployment
+          kubectl delete deployment ${SERVICE}-canary -n ${NAMESPACE} --ignore-not-found
+
+          echo "✅ Canary deployment complete: ${SERVICE}:${TAG}"
+
+      - name: Notify result
+        if: always()
+        run: |
+          STATUS="${{ job.status }}"
+          curl -X POST "${{ secrets.SLACK_WEBHOOK }}" \
+            -H 'Content-type: application/json' \
+            --data "{\"text\":\"$([ '$STATUS' = 'success' ] && echo '✅' || echo '❌') Canary deployment ${STATUS}: ${{ inputs.service }}:${{ inputs.image_tag }}\"}"

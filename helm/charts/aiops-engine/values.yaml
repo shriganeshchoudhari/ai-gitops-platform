@@ -1,0 +1,68 @@
+replicaCount: 2
+image:
+  repository: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/aiops-engine
+  tag: "latest"
+  pullPolicy: Always
+service:
+  type: ClusterIP
+  port: 8000
+  metricsPort: 8000
+resources:
+  requests: {cpu: 200m, memory: 512Mi}
+  limits:   {cpu: 1000m, memory: 2Gi}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+env:
+  LLM_PROVIDER: "openai"
+  OPENAI_MODEL: "gpt-4o"
+  K8S_IN_CLUSTER: "true"
+  AUTO_REMEDIATION_ENABLED: "true"
+  REMEDIATION_DRY_RUN: "false"
+  LOG_LEVEL: "INFO"
+  PROMETHEUS_URL: "http://prometheus-operated.monitoring.svc.cluster.local:9090"
+  LOKI_URL: "http://loki.monitoring.svc.cluster.local:3100"
+  CHROMA_HOST: "chromadb.aiops.svc.cluster.local"
+  REDIS_URL: "redis://redis-master.aiops.svc.cluster.local:6379"
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  secrets:
+    - name: OPENAI_API_KEY
+      remoteRef: {key: ai-gitops-platform/aiops, property: openai-api-key}
+    - name: SLACK_WEBHOOK_URL
+      remoteRef: {key: ai-gitops-platform/aiops, property: slack-webhook}
+serviceAccount:
+  create: false
+  name: aiops-engine        # Pre-created with cluster RBAC
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  path: /metrics
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: aiops-basic-auth
+  hosts:
+    - host: aiops.ai-gitops-platform.io
+      paths: [{path: /, pathType: Prefix}]
+  tls:
+    - secretName: aiops-tls
+      hosts: [aiops.ai-gitops-platform.io]
+probes:
+  readiness: {path: /api/v1/health/ready, initialDelaySeconds: 30, periodSeconds: 15}
+  liveness:  {path: /api/v1/health/live,  initialDelaySeconds: 60, periodSeconds: 30}
+  startup:   {path: /api/v1/health/startup, initialDelaySeconds: 10, periodSeconds: 10, failureThreshold: 30}
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 75

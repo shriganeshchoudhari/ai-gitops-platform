@@ -1,0 +1,10 @@
+apiVersion: v2
+name: aiops-engine
+description: AI-powered incident analysis and auto-remediation engine
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords: [aiops, ai, observability, incident-response, automation]
+maintainers:
+  - name: Platform Engineering
+    email: platform@ai-gitops-platform.io

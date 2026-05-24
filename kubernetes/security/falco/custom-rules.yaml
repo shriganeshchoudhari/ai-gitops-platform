@@ -1,0 +1,232 @@
+# =============================================================================
+# Falco Custom Rules
+# Production-grade runtime threat detection rules covering:
+# - Reverse shell detection
+# - Cryptocurrency mining
+# - Privilege escalation
+# - Sensitive file access
+# - Container escape attempts
+# - Suspicious process execution
+# =============================================================================
+
+customRules:
+  custom_rules.yaml: |
+
+    # =========================================================================
+    # RULE: Reverse Shell Detection
+    # Detects network connections initiated from a shell process — a common
+    # indicator of exploitation or command execution attack.
+    # =========================================================================
+    - rule: Reverse Shell Detected
+      desc: >
+        Detects a potential reverse shell. Triggered when a shell process
+        (bash, sh, zsh, dash) opens a network connection. This is rarely
+        legitimate in containers and strongly indicates active compromise.
+      condition: >
+        spawned_process
+        and shell_procs
+        and proc.pname in (bash, sh, dash, zsh, fish)
+        and (fd.typechar=4 or fd.typechar=6)
+        and fd.rip != "127.0.0.1"
+        and not proc.pname in (sshd, sudo)
+      output: >
+        CRITICAL Reverse Shell Detected
+        (user=%user.name user_uid=%user.uid
+        command=%proc.cmdline pid=%proc.pid
+        parent=%proc.pname container=%container.name
+        image=%container.image.repository:%container.image.tag
+        remote_ip=%fd.rip remote_port=%fd.rport
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: CRITICAL
+      tags: [reverse_shell, network, container, mitre_execution, T1059]
+
+    # =========================================================================
+    # RULE: Crypto Mining Detection
+    # Detects execution of known mining binaries or connections to mining pools
+    # =========================================================================
+    - rule: Crypto Mining Activity Detected
+      desc: >
+        Detects cryptocurrency mining activity by identifying known miner
+        binary names or connections to common mining pool ports.
+      condition: >
+        spawned_process
+        and (proc.name in (xmrig, xmr-stak, cryptonight, minerd, cpuminer,
+                           cgminer, bfgminer, ethminer, nicehash)
+             or (proc.name in (curl, wget) and
+                 (proc.args contains "stratum" or
+                  proc.args contains "mining" or
+                  proc.args contains "pool.") ))
+      output: >
+        CRITICAL Crypto Mining Detected
+        (user=%user.name command=%proc.cmdline pid=%proc.pid
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: CRITICAL
+      tags: [crypto_mining, container, mitre_impact, T1496]
+
+    # =========================================================================
+    # RULE: Privilege Escalation via setuid
+    # =========================================================================
+    - rule: Container Privilege Escalation
+      desc: >
+        A process inside a container is attempting privilege escalation
+        by calling setuid/setgid to gain root privileges.
+      condition: >
+        syscall.type=setuid
+        and user.uid != 0
+        and evt.arg.uid = 0
+        and container
+        and not proc.name in (sudo, su, newgrp)
+      output: >
+        WARNING Privilege Escalation Attempt
+        (user=%user.name proc=%proc.name pid=%proc.pid
+        attempted_uid=%evt.arg.uid
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: WARNING
+      tags: [privilege_escalation, container, mitre_privilege_escalation, T1548]
+
+    # =========================================================================
+    # RULE: Sensitive File Access in Containers
+    # =========================================================================
+    - rule: Read Sensitive Files in Container
+      desc: >
+        A non-privileged process inside a container is reading sensitive
+        files such as /etc/shadow, /etc/passwd, or credential files.
+      condition: >
+        open_read
+        and container
+        and (fd.name in (/etc/shadow, /etc/sudoers, /root/.ssh/id_rsa,
+                         /root/.ssh/authorized_keys, /etc/kubernetes/admin.conf)
+             or fd.name startswith /proc/1/
+             or fd.name startswith /var/run/secrets/kubernetes.io)
+        and not proc.name in (ps, top, adduser, useradd)
+        and user.uid != 0
+      output: >
+        WARNING Sensitive File Read in Container
+        (user=%user.name proc=%proc.name pid=%proc.pid
+        file=%fd.name
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: WARNING
+      tags: [sensitive_file, container, mitre_discovery, T1083]
+
+    # =========================================================================
+    # RULE: Container Escape via nsenter
+    # =========================================================================
+    - rule: Container Namespace Escape Attempt
+      desc: >
+        Detects an attempt to escape the container namespace using
+        nsenter, unshare, or similar tools.
+      condition: >
+        spawned_process
+        and container
+        and proc.name in (nsenter, unshare)
+      output: >
+        CRITICAL Container Namespace Escape Attempt
+        (user=%user.name command=%proc.cmdline pid=%proc.pid
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: CRITICAL
+      tags: [container_escape, mitre_privilege_escalation, T1611]
+
+    # =========================================================================
+    # RULE: Kubernetes Secret Access
+    # =========================================================================
+    - rule: K8s Secret Access from Non-System Process
+      desc: >
+        A non-system process is accessing Kubernetes service account tokens
+        or other secrets mounted into the pod. This may indicate lateral
+        movement or credential harvesting.
+      condition: >
+        open_read
+        and container
+        and fd.name startswith /var/run/secrets/kubernetes.io/serviceaccount
+        and not proc.name in (curl, wget, python, python3, java, node, ruby,
+                               go, dotnet, nginx, apache2)
+        and not proc.pname in (pause, entrypoint, init, tini)
+      output: >
+        NOTICE Kubernetes Secret Accessed
+        (user=%user.name proc=%proc.name pid=%proc.pid
+        file=%fd.name
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: NOTICE
+      tags: [k8s_secrets, credential_access, mitre_credential_access, T1528]
+
+    # =========================================================================
+    # RULE: Unexpected Outbound Connection from Payment Service
+    # =========================================================================
+    - rule: Payment Service Unexpected Outbound Connection
+      desc: >
+        The payment service is making an outbound connection to an unexpected
+        destination. Payment services should only communicate with known
+        payment gateways and internal services.
+      condition: >
+        outbound
+        and container
+        and k8s.ns.name = "payment-service"
+        and not fd.rip in (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
+        and not fd.rport in (443, 8443)
+      output: >
+        CRITICAL Payment Service Unexpected Outbound Connection
+        (user=%user.name proc=%proc.name
+        remote=%fd.rip:%fd.rport
+        container=%container.name
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: CRITICAL
+      tags: [payment, network, exfiltration, mitre_exfiltration]
+
+    # =========================================================================
+    # RULE: Write to Binary Directory
+    # =========================================================================
+    - rule: Write to Binary Directories in Container
+      desc: >
+        Detects writes to /bin, /sbin, /usr/bin, or /usr/sbin inside a
+        container. This may indicate tampering with system binaries.
+      condition: >
+        open_write
+        and container
+        and (fd.name startswith /bin or
+             fd.name startswith /sbin or
+             fd.name startswith /usr/bin or
+             fd.name startswith /usr/sbin)
+        and not proc.name in (apt, apt-get, dpkg, rpm, yum, dnf)
+      output: >
+        WARNING Binary Directory Write in Container
+        (user=%user.name proc=%proc.name pid=%proc.pid
+        file=%fd.name
+        container=%container.name
+        image=%container.image.repository:%container.image.tag
+        namespace=%k8s.ns.name pod=%k8s.pod.name)
+      priority: WARNING
+      tags: [filesystem, container, mitre_persistence, T1574]
+
+    # =========================================================================
+    # MACROS (referenced by rules above)
+    # =========================================================================
+    - macro: shell_procs
+      condition: proc.name in (bash, sh, dash, zsh, fish, tcsh, ksh)
+
+    - macro: spawned_process
+      condition: evt.type=execve and evt.dir=<
+
+    - macro: open_read
+      condition: >
+        (evt.type in (open, openat, openat2) and evt.is_open_read=true and fd.typechar='f' and fd.num>=0)
+
+    - macro: open_write
+      condition: >
+        (evt.type in (open, openat, openat2) and evt.is_open_write=true and fd.typechar='f' and fd.num>=0)
+
+    - macro: outbound
+      condition: >
+        ((evt.type=connect and evt.dir=<) or (evt.type=sendto and evt.dir=<))
+        and (fd.typechar=4 or fd.typechar=6)
+        and fd.rip != "127.0.0.1"
+        and fd.rport != 0

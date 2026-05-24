@@ -1,0 +1,144 @@
+# =============================================================================
+# GitHub Actions: Emergency Rollback Workflow
+# Triggered manually with service name and target revision
+# =============================================================================
+
+name: Emergency Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Service to rollback"
+        required: true
+        type: choice
+        options:
+          - frontend
+          - auth-service
+          - payment-service
+          - notification-service
+          - aiops-engine
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options:
+          - staging
+          - prod
+      target_revision:
+        description: "Git SHA or ArgoCD revision to rollback to"
+        required: true
+      reason:
+        description: "Reason for rollback (for audit trail)"
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Approval gate — requires on-call engineer approval
+  # ---------------------------------------------------------------------------
+  approval-gate:
+    name: Approval Gate
+    runs-on: ubuntu-latest
+    environment: rollback-approval
+    steps:
+      - name: Log rollback request
+        run: |
+          echo "🚨 ROLLBACK REQUESTED"
+          echo "Service: ${{ inputs.service }}"
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Target: ${{ inputs.target_revision }}"
+          echo "Reason: ${{ inputs.reason }}"
+          echo "Requested by: ${{ github.actor }}"
+
+  # ---------------------------------------------------------------------------
+  # Execute rollback via ArgoCD
+  # ---------------------------------------------------------------------------
+  execute-rollback:
+    name: Execute Rollback
+    runs-on: ubuntu-latest
+    needs: [approval-gate]
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CD_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region us-east-1 \
+            --name ai-gitops-platform-${{ inputs.environment }}
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o argocd "https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64"
+          chmod +x argocd
+          sudo mv argocd /usr/local/bin/
+
+      - name: Login to ArgoCD
+        run: |
+          argocd login \
+            ${{ secrets.ARGOCD_SERVER }} \
+            --auth-token ${{ secrets.ARGOCD_AUTH_TOKEN }} \
+            --grpc-web
+
+      - name: Rollback ArgoCD application
+        run: |
+          APP_NAME="${{ inputs.service }}-${{ inputs.environment }}"
+
+          echo "Rolling back ${APP_NAME} to revision ${{ inputs.target_revision }}..."
+
+          # Get history to find the right revision
+          argocd app history ${APP_NAME}
+
+          # Rollback to specific revision or latest-1
+          if [ "${{ inputs.target_revision }}" = "previous" ]; then
+            argocd app rollback ${APP_NAME}
+          else
+            argocd app rollback ${APP_NAME} \
+              --revision ${{ inputs.target_revision }}
+          fi
+
+          # Wait for sync
+          argocd app wait ${APP_NAME} --timeout 300
+
+      - name: Verify rollback
+        run: |
+          APP_NAME="${{ inputs.service }}-${{ inputs.environment }}"
+          NAMESPACE="${{ inputs.service }}"
+
+          # Check deployment health
+          kubectl rollout status \
+            deployment/${{ inputs.service }} \
+            -n ${NAMESPACE} \
+            --timeout=5m
+
+          echo "✅ Rollback completed successfully"
+
+      - name: Notify on rollback
+        if: always()
+        run: |
+          STATUS="${{ job.status }}"
+          EMOJI="✅"
+          if [ "$STATUS" != "success" ]; then EMOJI="❌"; fi
+
+          curl -X POST "${{ secrets.SLACK_WEBHOOK }}" \
+            -H 'Content-type: application/json' \
+            --data "{
+              \"text\": \"${EMOJI} Rollback ${STATUS} for ${{ inputs.service }} in ${{ inputs.environment }}\",
+              \"attachments\": [{
+                \"color\": \"$([ '$STATUS' = 'success' ] && echo 'good' || echo 'danger')\",
+                \"fields\": [
+                  {\"title\": \"Service\", \"value\": \"${{ inputs.service }}\", \"short\": true},
+                  {\"title\": \"Environment\", \"value\": \"${{ inputs.environment }}\", \"short\": true},
+                  {\"title\": \"Target Revision\", \"value\": \"${{ inputs.target_revision }}\", \"short\": true},
+                  {\"title\": \"Triggered By\", \"value\": \"${{ github.actor }}\", \"short\": true},
+                  {\"title\": \"Reason\", \"value\": \"${{ inputs.reason }}\", \"short\": false}
+                ]
+              }]
+            }"

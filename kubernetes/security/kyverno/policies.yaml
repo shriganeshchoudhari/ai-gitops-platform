@@ -1,0 +1,314 @@
+# =============================================================================
+# Kyverno Policies: Admission control for security compliance
+# Policies: disallow privileged, require resource limits, require labels,
+#           verify image signatures, disallow latest tag, require probes
+# =============================================================================
+
+---
+# Policy 1: Disallow privileged containers
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-privileged-containers
+  annotations:
+    policies.kyverno.io/title: Disallow Privileged Containers
+    policies.kyverno.io/category: Pod Security Standards (Baseline)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Privileged containers share namespaces with the host system and have
+      full access to the host. This is identical to root on the host.
+      All privileged containers should be disallowed in production workloads.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: privileged-containers
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+                - aiops
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, falco]
+      validate:
+        message: "Privileged containers are not permitted in production namespaces."
+        pattern:
+          spec:
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+            initContainers:
+              - =(securityContext):
+                  =(privileged): "false"
+
+---
+# Policy 2: Require resource requests and limits
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-resource-limits
+  annotations:
+    policies.kyverno.io/title: Require Resource Limits
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      Resource limits must be set on all containers to prevent noisy neighbor
+      problems and enable proper scheduling by the Kubernetes scheduler.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: validate-resources
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      validate:
+        message: "CPU and memory limits are required on all containers."
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  limits:
+                    memory: "?*"
+                    cpu: "?*"
+                  requests:
+                    memory: "?*"
+                    cpu: "?*"
+
+---
+# Policy 3: Disallow latest image tag
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow Latest Tag
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      The ':latest' tag is mutable and can result in unexpected changes
+      when an image is updated. Images should use immutable tags.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-image-tag
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      validate:
+        message: "Using ':latest' tag is not allowed. Use a specific image tag."
+        foreach:
+          - list: "request.object.spec.containers"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.image }}"
+                    operator: Equals
+                    value: "*:latest"
+                  - key: "{{ element.image }}"
+                    operator: NotContains
+                    value: ":"
+
+---
+# Policy 4: Require readiness and liveness probes
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-pod-probes
+  annotations:
+    policies.kyverno.io/title: Require Readiness and Liveness Probes
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/severity: low
+    policies.kyverno.io/description: >-
+      Readiness and liveness probes enable Kubernetes to make informed
+      decisions about pod health and traffic routing. All application
+      containers must define both probes.
+spec:
+  validationFailureAction: Audit  # Audit first, then enforce
+  background: true
+  rules:
+    - name: validate-probes
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      validate:
+        message: "Readiness and liveness probes are required on all containers."
+        pattern:
+          spec:
+            containers:
+              - readinessProbe:
+                  httpGet:
+                    path: "?*"
+                    port: "?*"
+                livenessProbe:
+                  httpGet:
+                    path: "?*"
+                    port: "?*"
+
+---
+# Policy 5: Require non-root user
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-run-as-non-root
+  annotations:
+    policies.kyverno.io/title: Require Non-Root User
+    policies.kyverno.io/category: Pod Security Standards (Restricted)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Running as root significantly expands the attack surface in case of
+      container escape. All containers must run as a non-root user.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, falco, monitoring]
+      validate:
+        message: "Containers must run as a non-root user (runAsNonRoot: true)."
+        pattern:
+          spec:
+            =(securityContext):
+              =(runAsNonRoot): "true"
+            containers:
+              - =(securityContext):
+                  =(runAsNonRoot): "true"
+
+---
+# Policy 6: Disallow hostPath volumes
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-host-path
+  annotations:
+    policies.kyverno.io/title: Disallow hostPath
+    policies.kyverno.io/category: Pod Security Standards (Baseline)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      HostPath volumes allow access to the underlying node filesystem,
+      which can be used to escape the container. Disallowed in prod.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: host-path
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      validate:
+        message: "hostPath volumes are not permitted."
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.volumes[].hostPath | length(@) }}"
+                operator: GreaterThan
+                value: "0"
+
+---
+# Policy 7: Verify image signatures (Cosign)
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-image-signatures
+  annotations:
+    policies.kyverno.io/title: Verify Image Signatures
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      All production images must be signed using Cosign as part of the CI
+      pipeline. Unsigned images are blocked from running in production.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: verify-cosign-signature
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces:
+                - frontend
+                - auth-service
+                - payment-service
+                - notification-service
+      verifyImages:
+        - imageReferences:
+            - "ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/*"
+          attestors:
+            - entries:
+                - keys:
+                    publicKeys: |-
+                      -----BEGIN PUBLIC KEY-----
+                      MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE... (cosign public key)
+                      -----END PUBLIC KEY-----
+
+---
+# Policy 8: Require labels for resource tracking
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-labels
+  annotations:
+    policies.kyverno.io/title: Require Standard Labels
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/severity: low
+spec:
+  validationFailureAction: Audit
+  background: true
+  rules:
+    - name: require-team-label
+      match:
+        any:
+          - resources:
+              kinds: [Deployment, StatefulSet, DaemonSet]
+      validate:
+        message: "Deployments must have 'app.kubernetes.io/name' and 'app.kubernetes.io/version' labels."
+        pattern:
+          metadata:
+            labels:
+              app.kubernetes.io/name: "?*"
+              app.kubernetes.io/version: "?*"

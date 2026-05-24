@@ -1,0 +1,32 @@
+{
+  "name": "frontend",
+  "version": "1.0.0",
+  "description": "AI GitOps Platform Frontend — React SPA",
+  "private": true,
+  "scripts": {
+    "start":  "react-scripts start",
+    "build":  "react-scripts build",
+    "test":   "react-scripts test --passWithNoTests",
+    "lint":   "eslint src/",
+    "audit":  "npm audit --audit-level=high"
+  },
+  "dependencies": {
+    "react":            "^18.3.1",
+    "react-dom":        "^18.3.1",
+    "react-router-dom": "^6.23.1",
+    "react-scripts":    "5.0.1",
+    "axios":            "^1.7.2",
+    "recharts":         "^2.12.7"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.0.0",
+    "eslint":                 "^9.4.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "browserslist": {
+    "production": [">0.2%", "not dead", "not op_mini all"],
+    "development": ["last 1 chrome version"]
+  }
+}

@@ -1,0 +1,135 @@
+# =============================================================================
+# kube-prometheus-stack Helm Values
+# Prometheus + Grafana + Alertmanager configuration
+# =============================================================================
+
+fullnameOverride: "prometheus"
+
+prometheus:
+  enabled: true
+  prometheusSpec:
+    retention: 30d
+    retentionSize: "45GB"
+    replicas: 2
+    shards: 1
+    replicaExternalLabelName: "replica"
+    externalLabels:
+      cluster: ai-gitops-platform-prod
+      environment: production
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 50Gi
+    resources:
+      requests: {cpu: 500m, memory: 2Gi}
+      limits:   {cpu: 2000m, memory: 4Gi}
+    # Scrape all ServiceMonitors across all namespaces
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    # Additional scrape configs for Falco, AIOps
+    additionalScrapeConfigs:
+      - job_name: falco
+        static_configs:
+          - targets: ["falco.falco.svc.cluster.local:8765"]
+      - job_name: aiops-engine
+        static_configs:
+          - targets: ["aiops-engine.aiops.svc.cluster.local:8000"]
+        metrics_path: /metrics
+
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    replicas: 2
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 5Gi
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits:   {cpu: 200m, memory: 256Mi}
+
+grafana:
+  enabled: true
+  replicas: 1
+  adminPassword: "${GRAFANA_ADMIN_PASSWORD}"   # Injected from secret
+  persistence:
+    enabled: true
+    storageClassName: gp3
+    size: 10Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits:   {cpu: 500m, memory: 512Mi}
+  grafana.ini:
+    server:
+      root_url: "https://grafana.ai-gitops-platform.io"
+    security:
+      allow_embedding: false
+      cookie_secure: true
+    auth.anonymous:
+      enabled: false
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: platform
+          orgId: 1
+          folder: Platform
+          type: file
+          disableDeletion: true
+          options:
+            path: /var/lib/grafana/dashboards/platform
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      folder: /var/lib/grafana/dashboards/platform
+
+kubeStateMetrics:
+  enabled: true
+
+nodeExporter:
+  enabled: true
+
+kubeControllerManager:
+  enabled: true
+
+kubeScheduler:
+  enabled: true
+
+kubeEtcd:
+  enabled: false   # Managed by EKS
+
+coreDns:
+  enabled: true
+
+# PrometheusRules — loaded from our custom alert rules
+additionalPrometheusRulesMap:
+  platform-rules:
+    groups:
+      - name: platform.slo
+        rules:
+          - alert: ErrorBudgetBurn
+            expr: |
+              (
+                1 - (
+                  sum(rate(http_requests_total{status!~"5.."}[1h]))
+                  / sum(rate(http_requests_total[1h]))
+                )
+              ) > (1 - 0.999) * 14.4
+            for: 5m
+            labels:
+              severity: critical
+              slo: availability
+            annotations:
+              summary: "Error budget burn rate critical — SLO at risk"
+              description: "Error budget burning at 14.4x rate. Immediate action required."

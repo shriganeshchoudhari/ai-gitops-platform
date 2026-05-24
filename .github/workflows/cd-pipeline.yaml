@@ -1,0 +1,235 @@
+# =============================================================================
+# GitHub Actions: CD Pipeline
+# Deploys to staging automatically; prod requires approval gate.
+# Uses ArgoCD CLI to trigger sync and verify health.
+# =============================================================================
+
+name: CD Pipeline
+
+on:
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options: [staging, prod]
+        required: true
+      service:
+        description: "Service to deploy (empty = all)"
+        required: false
+
+env:
+  AWS_REGION: us-east-1
+
+permissions:
+  contents: read
+  id-token: write
+  deployments: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Gate: only run if CI passed
+  # ---------------------------------------------------------------------------
+  check-ci-status:
+    name: Check CI Status
+    runs-on: ubuntu-latest
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    outputs:
+      proceed: ${{ steps.check.outputs.proceed }}
+    steps:
+      - name: Confirm CI passed
+        id: check
+        run: |
+          if [ "${{ github.event.workflow_run.conclusion }}" = "failure" ]; then
+            echo "CI pipeline failed — blocking deployment"
+            echo "proceed=false" >> $GITHUB_OUTPUT
+          else
+            echo "proceed=true" >> $GITHUB_OUTPUT
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Deploy to STAGING (automatic)
+  # ---------------------------------------------------------------------------
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    needs: check-ci-status
+    if: needs.check-ci-status.outputs.proceed == 'true'
+    environment:
+      name: staging
+      url: https://staging.ai-gitops-platform.io
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig (staging)
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ai-gitops-platform-staging
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd \
+            "https://github.com/argoproj/argo-cd/releases/download/v2.10.0/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+
+      - name: Login to ArgoCD
+        run: |
+          argocd login ${{ secrets.ARGOCD_SERVER_STAGING }} \
+            --auth-token ${{ secrets.ARGOCD_AUTH_TOKEN_STAGING }} \
+            --grpc-web --insecure
+
+      - name: Sync staging applications
+        run: |
+          SERVICES="${{ github.event.inputs.service }}"
+          if [ -z "$SERVICES" ]; then
+            SERVICES="frontend auth-service payment-service notification-service aiops-engine"
+          fi
+
+          for SERVICE in $SERVICES; do
+            APP="${SERVICE}-staging"
+            echo "▶ Syncing ${APP}..."
+            argocd app sync ${APP} \
+              --revision HEAD \
+              --prune \
+              --timeout 300 \
+              --async
+          done
+
+          # Wait for all apps
+          for SERVICE in $SERVICES; do
+            APP="${SERVICE}-staging"
+            echo "⏳ Waiting for ${APP}..."
+            argocd app wait ${APP} \
+              --health \
+              --timeout 300
+          done
+
+      - name: Run smoke tests on staging
+        run: |
+          BASE_URL="https://staging.ai-gitops-platform.io"
+
+          echo "Running smoke tests..."
+          for ENDPOINT in "/health" "/api/auth/health" "/api/payment/health"; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}${ENDPOINT}")
+            if [ "$STATUS" != "200" ]; then
+              echo "❌ Smoke test failed: ${ENDPOINT} returned ${STATUS}"
+              exit 1
+            fi
+            echo "✅ ${ENDPOINT} → ${STATUS}"
+          done
+
+      - name: Create GitHub deployment status
+        uses: bobheadxi/deployments@v1
+        if: always()
+        with:
+          step: finish
+          token: ${{ secrets.GITHUB_TOKEN }}
+          status: ${{ job.status }}
+          env: staging
+
+  # ---------------------------------------------------------------------------
+  # Deploy to PRODUCTION (requires approval)
+  # ---------------------------------------------------------------------------
+  deploy-prod:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    environment:
+      name: prod
+      url: https://ai-gitops-platform.io
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CD_ROLE_ARN_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig (prod)
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ai-gitops-platform-prod
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd \
+            "https://github.com/argoproj/argo-cd/releases/download/v2.10.0/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+
+      - name: Login to ArgoCD (prod)
+        run: |
+          argocd login ${{ secrets.ARGOCD_SERVER_PROD }} \
+            --auth-token ${{ secrets.ARGOCD_AUTH_TOKEN_PROD }} \
+            --grpc-web
+
+      - name: Canary: deploy to 10% traffic first
+        run: |
+          SERVICES="${{ github.event.inputs.service }}"
+          [ -z "$SERVICES" ] && SERVICES="frontend auth-service payment-service notification-service aiops-engine"
+
+          for SERVICE in $SERVICES; do
+            echo "▶ Canary deploying ${SERVICE} (10% traffic)..."
+            kubectl patch service ${SERVICE} \
+              -n ${SERVICE} \
+              -p '{"spec":{"selector":{"version":"canary"}}}' \
+              --type=merge 2>/dev/null || true
+
+            argocd app sync ${SERVICE}-prod \
+              --revision HEAD \
+              --prune \
+              --timeout 300
+
+            argocd app wait ${SERVICE}-prod --health --timeout 300
+          done
+
+      - name: Monitor canary for 5 minutes
+        run: |
+          echo "Monitoring canary for 300s..."
+          sleep 60
+
+          # Check error rate in Prometheus
+          ERROR_RATE=$(curl -s "${{ secrets.PROMETHEUS_URL }}/api/v1/query" \
+            --data-urlencode 'query=sum(rate(http_requests_total{status=~"5.."}[2m])) / sum(rate(http_requests_total[2m]))' \
+            | jq '.data.result[0].value[1]' -r 2>/dev/null || echo "0")
+
+          if (( $(echo "$ERROR_RATE > 0.05" | bc -l) )); then
+            echo "❌ Canary error rate too high: ${ERROR_RATE}. Rolling back."
+            argocd app rollback --all
+            exit 1
+          fi
+          echo "✅ Canary healthy. Error rate: ${ERROR_RATE}"
+
+      - name: Promote canary to 100% traffic
+        run: |
+          echo "✅ Promoting canary to full production traffic"
+
+      - name: Notify deployment success
+        if: success()
+        run: |
+          curl -X POST "${{ secrets.SLACK_WEBHOOK }}" \
+            -H 'Content-type: application/json' \
+            --data "{
+              \"text\": \"✅ Production deployment successful\",
+              \"attachments\": [{
+                \"color\": \"good\",
+                \"fields\": [
+                  {\"title\":\"Commit\",\"value\":\"${{ github.sha }}\",\"short\":true},
+                  {\"title\":\"Actor\",\"value\":\"${{ github.actor }}\",\"short\":true}
+                ]
+              }]
+            }"

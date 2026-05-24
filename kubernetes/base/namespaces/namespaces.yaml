@@ -1,0 +1,125 @@
+# =============================================================================
+# Kubernetes Namespaces
+# Labels used for: NetworkPolicy selection, PodSecurity admission, monitoring
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: frontend
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: frontend
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.29
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    monitoring: enabled
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: auth-service
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: backend
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.29
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    monitoring: enabled
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payment-service
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: payments
+    # Payment namespace has strictest security posture (PCI DSS context)
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.29
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    monitoring: enabled
+    compliance: pci-dss
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: notification-service
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: backend
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.29
+    monitoring: enabled
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiops
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: platform
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.29
+    monitoring: enabled
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: platform
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.29
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: platform
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.29
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: falco
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: security
+    pod-security.kubernetes.io/enforce: privileged  # Falco needs host access
+    pod-security.kubernetes.io/enforce-version: v1.29
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kyverno
+  labels:
+    app.kubernetes.io/part-of: ai-gitops-platform
+    environment: production
+    team: security
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v1.29

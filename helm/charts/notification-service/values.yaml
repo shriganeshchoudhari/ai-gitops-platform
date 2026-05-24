@@ -1,0 +1,40 @@
+replicaCount: 2
+image:
+  repository: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/notification-service
+  tag: "latest"
+  pullPolicy: Always
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits:   {cpu: 300m, memory: 512Mi}
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 75
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+env:
+  APP_ENV: production
+  PORT: "8000"
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  remoteRef:
+    key: ai-gitops-platform/notification-service
+probes:
+  readiness: {path: /health/ready, initialDelaySeconds: 10, periodSeconds: 10}
+  liveness:  {path: /health/live,  initialDelaySeconds: 20, periodSeconds: 30}
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  path: /metrics

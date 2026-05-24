@@ -1,0 +1,86 @@
+# =============================================================================
+# AI GitOps Platform — .gitignore
+# =============================================================================
+
+# Secrets — NEVER commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+cosign.key
+*.tfvars
+!*.tfvars.example
+secrets/
+credentials/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+terraform.tfstate
+terraform.tfstate.*
+*.tfplan
+tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+*.egg-info/
+.eggs/
+.mypy_cache/
+
+# Go
+vendor/
+*.test
+*.out
+services/auth-service/src/auth-service
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-error.log
+.npm
+dist/
+build/
+coverage/
+
+# Docker
+*.tar
+.docker/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Generated
+*.sbom
+*.sarif
+sbom.spdx.json
+
+# ArgoCD tokens
+argocd-auth-token
+
+# Local test output
+/tmp/evidence-*
+/tmp/quarantine-*
+test-results/
+reports/

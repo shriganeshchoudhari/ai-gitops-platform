@@ -1,0 +1,40 @@
+{
+  "name": "payment-service",
+  "version": "1.0.0",
+  "description": "Payment processing microservice for AI GitOps Platform",
+  "main": "index.js",
+  "scripts": {
+    "start":    "node index.js",
+    "dev":      "nodemon index.js",
+    "test":     "jest --coverage",
+    "lint":     "eslint src/",
+    "audit":    "npm audit --audit-level=high"
+  },
+  "dependencies": {
+    "express":                  "^4.19.2",
+    "express-rate-limit":       "^7.3.1",
+    "express-validator":        "^7.1.0",
+    "helmet":                   "^7.1.0",
+    "prom-client":              "^15.1.3"
+  },
+  "devDependencies": {
+    "jest":                     "^29.7.0",
+    "nodemon":                  "^3.1.3",
+    "supertest":                "^7.0.0",
+    "eslint":                   "^9.4.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "coverageThreshold": {
+      "global": {
+        "branches":   70,
+        "functions":  80,
+        "lines":      80,
+        "statements": 80
+      }
+    }
+  }
+}

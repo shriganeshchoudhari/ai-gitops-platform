@@ -1,0 +1,282 @@
+# =============================================================================
+# Prometheus Alert Rules
+# Covers: SLO violations, latency, error rate, pod health, security,
+#         resource saturation, and AIOps engine health
+# =============================================================================
+
+groups:
+  # ---------------------------------------------------------------------------
+  # SLO Alerts — Page immediately when SLOs are at risk
+  # ---------------------------------------------------------------------------
+  - name: slo.alerts
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m])) by (service, namespace)
+            /
+            sum(rate(http_requests_total[5m])) by (service, namespace)
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+          slo: error-rate
+        annotations:
+          summary: "High error rate on {{ $labels.service }}"
+          description: >
+            Service {{ $labels.service }} in {{ $labels.namespace }} has an error rate
+            of {{ $value | humanizePercentage }} which exceeds the 1% SLO threshold.
+            Current burn rate is {{ $value | humanizePercentage }}.
+          runbook_url: "https://runbooks.ai-gitops-platform.io/high-error-rate"
+          dashboard_url: "https://grafana.ai-gitops-platform.io/d/services"
+
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (service, namespace, le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          slo: latency
+        annotations:
+          summary: "P99 latency exceeding SLO on {{ $labels.service }}"
+          description: >
+            P99 latency for {{ $labels.service }} is {{ $value | humanizeDuration }}
+            which exceeds the 500ms SLO threshold.
+          runbook_url: "https://runbooks.ai-gitops-platform.io/high-latency"
+
+      - alert: ServiceAvailabilityLow
+        expr: |
+          (
+            sum(up{job=~".*-service"}) by (job)
+            /
+            count(up{job=~".*-service"}) by (job)
+          ) < 0.999
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+          slo: availability
+        annotations:
+          summary: "Service availability below 99.9% SLO: {{ $labels.job }}"
+          description: >
+            Service {{ $labels.job }} availability is {{ $value | humanizePercentage }},
+            below the 99.9% SLO target.
+
+  # ---------------------------------------------------------------------------
+  # Kubernetes Pod Health
+  # ---------------------------------------------------------------------------
+  - name: kubernetes.pod.alerts
+    rules:
+      - alert: PodCrashLooping
+        expr: |
+          increase(kube_pod_container_status_restarts_total[15m]) > 3
+        for: 0m
+        labels:
+          severity: critical
+          team: platform
+          trigger: auto-remediation
+        annotations:
+          summary: "Pod crash looping: {{ $labels.pod }}"
+          description: >
+            Pod {{ $labels.pod }} in {{ $labels.namespace }} has restarted
+            {{ $value }} times in the last 15 minutes. AIOps engine will
+            analyze root cause and attempt auto-remediation.
+          aiops_action: "analyze_crash_loop"
+          runbook_url: "https://runbooks.ai-gitops-platform.io/pod-crash-loop"
+
+      - alert: PodNotReady
+        expr: |
+          kube_pod_status_ready{condition="true"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Pod not ready: {{ $labels.pod }}"
+          description: >
+            Pod {{ $labels.pod }} in {{ $labels.namespace }} has been not
+            ready for more than 5 minutes.
+
+      - alert: PodOOMKilled
+        expr: |
+          kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+        for: 0m
+        labels:
+          severity: warning
+          team: platform
+          trigger: auto-remediation
+        annotations:
+          summary: "Pod OOMKilled: {{ $labels.pod }}"
+          description: >
+            Container {{ $labels.container }} in pod {{ $labels.pod }}
+            namespace {{ $labels.namespace }} was OOMKilled. Memory limit
+            may need to be increased.
+          aiops_action: "analyze_oom"
+
+      - alert: DeploymentReplicasMismatch
+        expr: |
+          kube_deployment_spec_replicas
+          !=
+          kube_deployment_status_replicas_available
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Deployment replicas mismatch: {{ $labels.deployment }}"
+          description: >
+            Deployment {{ $labels.deployment }} in {{ $labels.namespace }}
+            has {{ $value }} available replicas, but {{ $labels.replicas }}
+            are desired. This has been the case for more than 10 minutes.
+
+  # ---------------------------------------------------------------------------
+  # Node Alerts
+  # ---------------------------------------------------------------------------
+  - name: kubernetes.node.alerts
+    rules:
+      - alert: NodeHighCPUUsage
+        expr: |
+          (
+            1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) by (instance)
+          ) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Node CPU usage high: {{ $labels.instance }}"
+          description: >
+            Node {{ $labels.instance }} CPU usage is {{ $value | humanizePercentage }}
+            which is above the 85% threshold.
+
+      - alert: NodeHighMemoryUsage
+        expr: |
+          (
+            1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+          ) > 0.90
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node memory usage critical: {{ $labels.instance }}"
+          description: >
+            Node {{ $labels.instance }} memory usage is {{ $value | humanizePercentage }}.
+
+      - alert: NodeDiskPressure
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.15
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Node disk space low: {{ $labels.instance }}"
+          description: >
+            Node {{ $labels.instance }} has less than 15% disk space remaining
+            on the root filesystem.
+
+      - alert: NodeNotReady
+        expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node not ready: {{ $labels.node }}"
+          description: >
+            Kubernetes node {{ $labels.node }} has been in NotReady state
+            for more than 5 minutes.
+
+  # ---------------------------------------------------------------------------
+  # Security Alerts
+  # ---------------------------------------------------------------------------
+  - name: security.alerts
+    rules:
+      - alert: FalcoSecurityAlert
+        expr: |
+          increase(falco_events_total{priority=~"CRITICAL|WARNING"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: security
+          trigger: auto-remediation
+        annotations:
+          summary: "Falco security alert: {{ $labels.rule }}"
+          description: >
+            Falco has detected a security event: {{ $labels.rule }} in
+            namespace {{ $labels.namespace }}. Priority: {{ $labels.priority }}.
+            AIOps engine has been notified for analysis.
+          aiops_action: "analyze_security_event"
+          runbook_url: "https://runbooks.ai-gitops-platform.io/security-incident"
+
+      - alert: KyvernoPolicyViolation
+        expr: |
+          increase(kyverno_policy_results_total{rule_result="fail"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "Kyverno policy violation detected"
+          description: >
+            A Kyverno policy violation was detected. This may indicate an
+            attempt to deploy non-compliant workloads.
+
+  # ---------------------------------------------------------------------------
+  # AIOps Engine Health
+  # ---------------------------------------------------------------------------
+  - name: aiops.alerts
+    rules:
+      - alert: AIOpsEngineDown
+        expr: up{job="aiops-engine"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "AIOps Engine is down"
+          description: >
+            The AIOps Engine is not responding. Auto-remediation capabilities
+            are currently offline. Manual intervention may be required.
+
+      - alert: AIOpsHighAnalysisLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(aiops_analysis_duration_seconds_bucket[5m])
+          ) > 30
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "AIOps analysis taking too long"
+          description: >
+            AIOps analysis P95 latency is {{ $value }}s which is above the
+            30s threshold. LLM API may be experiencing issues.
+
+  # ---------------------------------------------------------------------------
+  # Persistent Volume Alerts
+  # ---------------------------------------------------------------------------
+  - name: storage.alerts
+    rules:
+      - alert: PersistentVolumeFillingUp
+        expr: |
+          (
+            kubelet_volume_stats_available_bytes
+            /
+            kubelet_volume_stats_capacity_bytes
+          ) < 0.15
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "PersistentVolume filling up: {{ $labels.persistentvolumeclaim }}"
+          description: >
+            PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}
+            has only {{ $value | humanizePercentage }} free space remaining.

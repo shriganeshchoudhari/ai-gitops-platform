@@ -1,0 +1,41 @@
+replicaCount: 3
+image:
+  repository: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/payment-service
+  tag: "latest"
+  pullPolicy: Always
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+  metricsPort: 9090
+resources:
+  requests: {cpu: 200m, memory: 512Mi}
+  limits:   {cpu: 1000m, memory: 1Gi}
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 15
+  targetCPUUtilizationPercentage: 60
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  remoteRef:
+    key: ai-gitops-platform/payment-service
+probes:
+  readiness: {path: /health/ready, initialDelaySeconds: 15, periodSeconds: 10}
+  liveness:  {path: /health/live,  initialDelaySeconds: 30, periodSeconds: 30}
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  path: /metrics

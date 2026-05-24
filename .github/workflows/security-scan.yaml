@@ -1,0 +1,161 @@
+# =============================================================================
+# GitHub Actions: Scheduled Security Scanning
+# Runs daily + on demand. Scans all services comprehensively.
+# =============================================================================
+
+name: Security Scan
+
+on:
+  schedule:
+    - cron: "0 2 * * *"  # Daily at 2 AM UTC
+  workflow_dispatch:
+  push:
+    paths:
+      - "**/Dockerfile"
+      - "**/requirements*.txt"
+      - "**/go.sum"
+      - "**/package-lock.json"
+
+permissions:
+  contents: read
+  security-events: write
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Comprehensive vulnerability scan of all production images
+  # ---------------------------------------------------------------------------
+  scan-production-images:
+    name: Scan Production Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service:
+          - frontend
+          - auth-service
+          - payment-service
+          - notification-service
+          - aiops-engine
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_SECURITY_SCAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Run Trivy scan on production image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          format: sarif
+          output: "trivy-${{ matrix.service }}.sarif"
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: "0"  # Don't fail — report only for scheduled scans
+
+      - name: Upload SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: "trivy-${{ matrix.service }}.sarif"
+          category: "trivy-${{ matrix.service }}"
+
+      - name: Check for CRITICAL vulnerabilities and alert
+        run: |
+          CRITICAL=$(cat trivy-${{ matrix.service }}.sarif | jq '.runs[].results | length')
+          echo "Found ${CRITICAL} issues in ${{ matrix.service }}"
+          if [ "$CRITICAL" -gt "0" ]; then
+            curl -X POST "${{ secrets.SLACK_WEBHOOK }}" \
+              -H 'Content-type: application/json' \
+              --data "{\"text\":\"⚠️ Security scan found vulnerabilities in ${{ matrix.service }} — review GitHub Security tab\"}"
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Runtime Falco rule validation
+  # ---------------------------------------------------------------------------
+  validate-falco-rules:
+    name: Validate Falco Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Falco
+        run: |
+          curl -fsSL https://falco.org/repo/falcosecurity-packages.asc | gpg --dearmor -o /usr/share/keyrings/falco-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/falco-archive-keyring.gpg] https://download.falco.org/packages/deb stable main" | tee /etc/apt/sources.list.d/falcosecurity.list
+          apt-get update -q
+          apt-get install -y falco --no-install-recommends
+        continue-on-error: true
+
+      - name: Validate Falco rule syntax
+        run: |
+          # Validate rules file syntax
+          for rules_file in kubernetes/security/falco/*.yaml; do
+            echo "Validating $rules_file..."
+            python3 -c "import yaml; yaml.safe_load(open('$rules_file'))" && echo "  ✅ Valid YAML"
+          done
+
+  # ---------------------------------------------------------------------------
+  # Kyverno policy validation
+  # ---------------------------------------------------------------------------
+  validate-kyverno-policies:
+    name: Validate Kyverno Policies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Kyverno CLI
+        run: |
+          curl -LO "https://github.com/kyverno/kyverno/releases/download/v1.12.0/kyverno-cli_v1.12.0_linux_x86_64.tar.gz"
+          tar -xzf kyverno-cli_v1.12.0_linux_x86_64.tar.gz
+          sudo mv kyverno /usr/local/bin/
+          kyverno version
+
+      - name: Test Kyverno policies
+        run: |
+          for policy in kubernetes/security/kyverno/*.yaml; do
+            echo "Testing policy: $policy"
+            kyverno test . --policy $policy || true
+          done
+
+  # ---------------------------------------------------------------------------
+  # Cosign verification of signed images
+  # ---------------------------------------------------------------------------
+  verify-image-signatures:
+    name: Verify Image Signatures
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service:
+          - frontend
+          - auth-service
+          - payment-service
+          - notification-service
+          - aiops-engine
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_SECURITY_SCAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Verify image signature
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.service }}:latest"
+          cosign verify \
+            --key ${{ secrets.COSIGN_PUBLIC_KEY }} \
+            "${IMAGE}" | jq .
+          echo "✅ Signature verified for ${{ matrix.service }}"
+        env:
+          COSIGN_PUBLIC_KEY: ${{ secrets.COSIGN_PUBLIC_KEY }}

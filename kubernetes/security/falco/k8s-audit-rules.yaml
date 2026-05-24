@@ -1,0 +1,146 @@
+# =============================================================================
+# Falco: Kubernetes Audit Rules
+# Detects suspicious K8s API operations: secret access, RBAC changes,
+# privileged pod creation, namespace escapes, and lateral movement.
+# =============================================================================
+
+customRules:
+  k8s_audit_rules.yaml: |
+
+    # =========================================================================
+    # RULE: K8s Secret Read via API
+    # Detects when a secret is read via the K8s API (vs mounted as a volume).
+    # Anomalous reads may indicate credential harvesting.
+    # =========================================================================
+    - rule: K8s Secret Read via API
+      desc: >
+        A user or service account read a secret via the Kubernetes API.
+        Legitimate applications use mounted secrets; direct API reads are unusual.
+      condition: >
+        ka.verb=get
+        and ka.target.resource=secrets
+        and not ka.user.name in (system:kube-controller-manager,
+                                  system:kube-scheduler,
+                                  kubelet,
+                                  system:serviceaccount:kube-system:replicaset-controller,
+                                  system:serviceaccount:kube-system:deployment-controller,
+                                  system:serviceaccount:kube-system:statefulset-controller,
+                                  system:serviceaccount:external-secrets:external-secrets-sa)
+        and not ka.user.groups intersects (system:masters)
+      output: >
+        K8s secret read via API
+        (user=%ka.user.name groups=%ka.user.groups
+        resource=%ka.target.resource namespace=%ka.target.namespace
+        secret=%ka.target.name reason=%ka.reason)
+      priority: WARNING
+      source: k8s_audit
+      tags: [k8s, secret, credential_access, T1528]
+
+    # =========================================================================
+    # RULE: ClusterRoleBinding Created
+    # Creating ClusterRoleBindings grants cluster-wide permissions.
+    # Unauthorized CRB creation = privilege escalation.
+    # =========================================================================
+    - rule: ClusterRoleBinding Created or Modified
+      desc: >
+        A ClusterRoleBinding was created or modified outside of the GitOps pipeline.
+        This may indicate privilege escalation or lateral movement.
+      condition: >
+        ka.verb in (create, update, patch)
+        and ka.target.resource=clusterrolebindings
+        and not ka.user.name in (system:serviceaccount:argocd:argocd-application-controller,
+                                  system:serviceaccount:kube-system:job-controller)
+        and not ka.user.groups intersects (system:masters)
+      output: >
+        ClusterRoleBinding created or modified outside GitOps
+        (user=%ka.user.name verb=%ka.verb
+         binding=%ka.target.name
+         subjects=%jevt.value[/requestObject/subjects])
+      priority: WARNING
+      source: k8s_audit
+      tags: [k8s, privilege_escalation, T1078]
+
+    # =========================================================================
+    # RULE: Privileged Pod Created via API
+    # =========================================================================
+    - rule: Privileged Pod Created via Kubernetes API
+      desc: >
+        A pod with privileged:true securityContext was created via direct API call.
+        Kyverno should block this; this rule catches any bypass attempts.
+      condition: >
+        ka.verb=create
+        and ka.target.resource=pods
+        and jevt.value[/requestObject/spec/containers/0/securityContext/privileged]="true"
+      output: >
+        Privileged pod created via K8s API — Kyverno bypass?
+        (user=%ka.user.name pod=%ka.target.name
+         namespace=%ka.target.namespace
+         image=%jevt.value[/requestObject/spec/containers/0/image])
+      priority: CRITICAL
+      source: k8s_audit
+      tags: [k8s, privilege_escalation, container_escape, T1611]
+
+    # =========================================================================
+    # RULE: Exec into Production Pod
+    # Developers should not exec into production pods directly.
+    # =========================================================================
+    - rule: Exec Into Production Pod
+      desc: >
+        kubectl exec was used against a production pod.
+        This is disallowed by policy and should be investigated.
+      condition: >
+        ka.verb=create
+        and ka.target.resource=pods/exec
+        and ka.target.namespace in (frontend, auth-service, payment-service, notification-service)
+        and not ka.user.name startswith "system:"
+      output: >
+        kubectl exec into production pod detected
+        (user=%ka.user.name pod=%ka.target.name
+         namespace=%ka.target.namespace container=%ka.target.subresource)
+      priority: WARNING
+      source: k8s_audit
+      tags: [k8s, access_control, T1609]
+
+    # =========================================================================
+    # RULE: Deployment Scaled to Zero
+    # Scaling to 0 could be an attacker disabling services or a misconfiguration.
+    # =========================================================================
+    - rule: Production Deployment Scaled to Zero
+      desc: >
+        A production deployment was scaled to zero replicas.
+        This would cause a service outage and should be investigated.
+      condition: >
+        ka.verb in (update, patch)
+        and ka.target.resource=deployments/scale
+        and ka.target.namespace in (frontend, auth-service, payment-service, notification-service)
+        and jevt.value[/requestObject/spec/replicas]="0"
+        and not ka.user.name in (system:serviceaccount:argocd:argocd-application-controller)
+      output: >
+        Production deployment scaled to ZERO
+        (user=%ka.user.name deployment=%ka.target.name
+         namespace=%ka.target.namespace)
+      priority: CRITICAL
+      source: k8s_audit
+      tags: [k8s, impact, T1489]
+
+    # =========================================================================
+    # RULE: ConfigMap with Sensitive Data Modified
+    # =========================================================================
+    - rule: Sensitive ConfigMap Modified
+      desc: >
+        A ConfigMap in a production namespace was modified by a non-GitOps entity.
+        ConfigMaps should only be updated via ArgoCD.
+      condition: >
+        ka.verb in (create, update, patch, delete)
+        and ka.target.resource=configmaps
+        and ka.target.namespace in (frontend, auth-service, payment-service, notification-service)
+        and not ka.user.name in (system:serviceaccount:argocd:argocd-application-controller,
+                                  system:serviceaccount:kube-system:configmap-controller)
+        and not ka.user.groups intersects (system:masters)
+      output: >
+        ConfigMap modified outside GitOps
+        (user=%ka.user.name verb=%ka.verb
+         configmap=%ka.target.name namespace=%ka.target.namespace)
+      priority: NOTICE
+      source: k8s_audit
+      tags: [k8s, persistence, T1565]

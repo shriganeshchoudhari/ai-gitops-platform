@@ -1,0 +1,94 @@
+# =============================================================================
+# ArgoCD: App-of-Apps Root Application
+# This single Application bootstraps ALL platform applications via ArgoCD.
+# The app-of-apps pattern allows treating the entire platform as one GitOps unit.
+# =============================================================================
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-root
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+
+  source:
+    repoURL: https://github.com/your-org/ai-gitops-platform.git
+    targetRevision: HEAD
+    path: kubernetes/gitops/argocd/apps
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+
+---
+# =============================================================================
+# ArgoCD Project — defines access control and allowed sources
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: "AI-Driven GitOps Platform — all microservices and infrastructure"
+
+  sourceRepos:
+    - "https://github.com/your-org/ai-gitops-platform.git"
+    - "https://charts.bitnami.com/bitnami"
+    - "https://prometheus-community.github.io/helm-charts"
+    - "https://grafana.github.io/helm-charts"
+    - "https://falcosecurity.github.io/charts"
+    - "https://kyverno.github.io/kyverno/"
+    - "https://argoproj.github.io/argo-helm"
+
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"
+
+  roles:
+    - name: platform-admin
+      description: "Platform admins — full access"
+      policies:
+        - p, proj:platform:platform-admin, applications, *, platform/*, allow
+      groups:
+        - platform-team
+
+    - name: developer
+      description: "Developers — sync only, no delete"
+      policies:
+        - p, proj:platform:developer, applications, get, platform/*, allow
+        - p, proj:platform:developer, applications, sync, platform/*, allow
+      groups:
+        - engineering-team
+
+  orphanedResources:
+    warn: true

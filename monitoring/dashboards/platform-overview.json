@@ -1,0 +1,175 @@
+{
+  "title": "AI GitOps Platform — Overview",
+  "uid": "platform-overview-v2",
+  "schemaVersion": 38,
+  "version": 2,
+  "refresh": "30s",
+  "tags": ["platform", "overview", "slo"],
+  "time": {"from": "now-3h", "to": "now"},
+  "timepicker": {},
+  "panels": [
+    {
+      "id": 1, "type": "row", "title": "SLO Status",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}
+    },
+    {
+      "id": 2, "type": "stat", "title": "Platform Availability (30d)",
+      "gridPos": {"h": 5, "w": 4, "x": 0, "y": 1},
+      "targets": [{
+        "expr": "avg_over_time((sum(rate(http_requests_total{status!~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])))[30d:5m]) * 100",
+        "legendFormat": "Availability"
+      }],
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "background", "graphMode": "area"},
+      "fieldConfig": {"defaults": {"unit": "percent", "decimals": 3,
+        "thresholds": {"steps": [
+          {"color": "red", "value": 0},
+          {"color": "yellow", "value": 99.5},
+          {"color": "green", "value": 99.9}
+        ]}}}
+    },
+    {
+      "id": 3, "type": "stat", "title": "P99 Latency (5m avg)",
+      "gridPos": {"h": 5, "w": 4, "x": 4, "y": 1},
+      "targets": [{
+        "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) * 1000",
+        "legendFormat": "ms"
+      }],
+      "fieldConfig": {"defaults": {"unit": "ms",
+        "thresholds": {"steps": [
+          {"color": "green", "value": 0},
+          {"color": "yellow", "value": 200},
+          {"color": "red", "value": 500}
+        ]}}}
+    },
+    {
+      "id": 4, "type": "stat", "title": "Error Rate (5m)",
+      "gridPos": {"h": 5, "w": 4, "x": 8, "y": 1},
+      "targets": [{
+        "expr": "sum(rate(http_requests_total{status=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m])) * 100",
+        "legendFormat": "Error %"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percent", "decimals": 2,
+        "thresholds": {"steps": [
+          {"color": "green", "value": 0},
+          {"color": "yellow", "value": 0.5},
+          {"color": "red", "value": 1}
+        ]}}}
+    },
+    {
+      "id": 5, "type": "stat", "title": "Active Incidents",
+      "gridPos": {"h": 5, "w": 4, "x": 12, "y": 1},
+      "targets": [{
+        "expr": "count(ALERTS{alertstate=\"firing\"}) OR vector(0)",
+        "legendFormat": "Firing"
+      }],
+      "fieldConfig": {"defaults": {"unit": "short",
+        "thresholds": {"steps": [
+          {"color": "green", "value": 0},
+          {"color": "yellow", "value": 1},
+          {"color": "red", "value": 3}
+        ]}}}
+    },
+    {
+      "id": 6, "type": "stat", "title": "Pod Health",
+      "gridPos": {"h": 5, "w": 4, "x": 16, "y": 1},
+      "targets": [{
+        "expr": "sum(kube_pod_status_ready{condition=\"true\",namespace=~\"frontend|auth-service|payment-service|notification-service\"}) / sum(kube_pod_info{namespace=~\"frontend|auth-service|payment-service|notification-service\"}) * 100",
+        "legendFormat": "Ready %"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percent",
+        "thresholds": {"steps": [
+          {"color": "red", "value": 0},
+          {"color": "yellow", "value": 80},
+          {"color": "green", "value": 100}
+        ]}}}
+    },
+    {
+      "id": 7, "type": "stat", "title": "AIOps Engine",
+      "gridPos": {"h": 5, "w": 4, "x": 20, "y": 1},
+      "targets": [{
+        "expr": "up{job=\"aiops-engine\"}",
+        "legendFormat": "Status"
+      }],
+      "fieldConfig": {"defaults": {"unit": "short", "mappings": [
+        {"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}}
+      ]}}
+    },
+    {
+      "id": 10, "type": "row", "title": "Request Metrics",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 6}
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "Request Rate by Service (RPS)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 7},
+      "targets": [
+        {"expr": "sum(rate(http_requests_total{namespace=\"frontend\"}[2m]))",              "legendFormat": "frontend"},
+        {"expr": "sum(rate(http_requests_total{namespace=\"auth-service\"}[2m]))",          "legendFormat": "auth-service"},
+        {"expr": "sum(rate(http_requests_total{namespace=\"payment-service\"}[2m]))",       "legendFormat": "payment-service"},
+        {"expr": "sum(rate(http_requests_total{namespace=\"notification-service\"}[2m]))",  "legendFormat": "notification-service"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 2}}}
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "P95 / P99 Latency by Service",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 7},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{namespace=\"auth-service\"}[2m])) by (le))",    "legendFormat": "auth p95"},
+        {"expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{namespace=\"auth-service\"}[2m])) by (le))",    "legendFormat": "auth p99"},
+        {"expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{namespace=\"payment-service\"}[2m])) by (le))", "legendFormat": "payment p95"},
+        {"expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{namespace=\"payment-service\"}[2m])) by (le))", "legendFormat": "payment p99"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}}
+    },
+    {
+      "id": 20, "type": "row", "title": "Kubernetes Health",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 15}
+    },
+    {
+      "id": 21, "type": "timeseries", "title": "Pod Restarts (15m window)",
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 16},
+      "targets": [{
+        "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=~\"frontend|auth-service|payment-service|notification-service\"}[15m])) by (namespace, pod)",
+        "legendFormat": "{{namespace}}/{{pod}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "short"}}
+    },
+    {
+      "id": 22, "type": "timeseries", "title": "CPU Usage by Namespace",
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 16},
+      "targets": [{
+        "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=~\"frontend|auth-service|payment-service|notification-service\"}[2m])) by (namespace)",
+        "legendFormat": "{{namespace}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}}
+    },
+    {
+      "id": 30, "type": "row", "title": "AIOps Engine Metrics",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 23}
+    },
+    {
+      "id": 31, "type": "timeseries", "title": "AIOps — Incidents Created",
+      "gridPos": {"h": 7, "w": 8, "x": 0, "y": 24},
+      "targets": [{
+        "expr": "increase(http_requests_total{job=\"aiops-engine\",path=~\".*/incidents.*\",method=\"POST\"}[1h])",
+        "legendFormat": "incidents/h"
+      }]
+    },
+    {
+      "id": 32, "type": "timeseries", "title": "AIOps — Remediation Actions",
+      "gridPos": {"h": 7, "w": 8, "x": 8, "y": 24},
+      "targets": [{
+        "expr": "increase(http_requests_total{job=\"aiops-engine\",path=~\".*/remediation.*\",method=\"POST\"}[1h])",
+        "legendFormat": "remediations/h"
+      }]
+    },
+    {
+      "id": 33, "type": "timeseries", "title": "AIOps — Analysis Latency (P95)",
+      "gridPos": {"h": 7, "w": 8, "x": 16, "y": 24},
+      "targets": [{
+        "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job=\"aiops-engine\",path=~\".*/analysis.*\"}[5m]))",
+        "legendFormat": "p95 analysis"
+      }],
+      "fieldConfig": {"defaults": {"unit": "s"}}
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "short_name": "AIOps Portal",
+  "name": "AIOps GitOps Control Console",
+  "icons": [],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#090d16",
+  "background_color": "#090d16"
+}

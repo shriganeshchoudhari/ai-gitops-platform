@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-platform-dashboards
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  platform-overview.json: |
+    {
+      "title": "Platform Overview — AI GitOps Platform",
+      "uid": "platform-overview",
+      "schemaVersion": 38,
+      "version": 1,
+      "refresh": "30s",
+      "time": {"from": "now-1h", "to": "now"},
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Service Availability",
+          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+          "targets": [{
+            "expr": "avg(up{job=~'.*-service'}) * 100",
+            "legendFormat": "Availability %"
+          }],
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "background"},
+          "fieldConfig": {"defaults": {"unit": "percent", "thresholds": {
+            "steps": [{"color": "red", "value": 0}, {"color": "yellow", "value": 99},
+                      {"color": "green", "value": 99.9}]
+          }}}
+        },
+        {
+          "id": 2, "type": "stat", "title": "P99 Latency",
+          "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+          "targets": [{
+            "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) * 1000",
+            "legendFormat": "P99 ms"
+          }],
+          "fieldConfig": {"defaults": {"unit": "ms", "thresholds": {
+            "steps": [{"color": "green", "value": 0}, {"color": "yellow", "value": 200},
+                      {"color": "red", "value": 500}]
+          }}}
+        },
+        {
+          "id": 3, "type": "stat", "title": "Error Rate",
+          "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+          "targets": [{
+            "expr": "sum(rate(http_requests_total{status=~'5..'}[5m])) / sum(rate(http_requests_total[5m])) * 100",
+            "legendFormat": "Error %"
+          }],
+          "fieldConfig": {"defaults": {"unit": "percent", "thresholds": {
+            "steps": [{"color": "green", "value": 0}, {"color": "yellow", "value": 0.5},
+                      {"color": "red", "value": 1}]
+          }}}
+        },
+        {
+          "id": 4, "type": "stat", "title": "Active Incidents",
+          "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+          "targets": [{
+            "expr": "count(ALERTS{alertstate='firing'}) OR vector(0)",
+            "legendFormat": "Firing Alerts"
+          }],
+          "fieldConfig": {"defaults": {"unit": "short", "thresholds": {
+            "steps": [{"color": "green", "value": 0}, {"color": "yellow", "value": 1},
+                      {"color": "red", "value": 3}]
+          }}}
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Request Rate by Service",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+          "targets": [{
+            "expr": "sum(rate(http_requests_total[5m])) by (service)",
+            "legendFormat": "{{service}}"
+          }],
+          "fieldConfig": {"defaults": {"unit": "reqps"}}
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "P95 Latency by Service",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+          "targets": [{
+            "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (service, le))",
+            "legendFormat": "{{service}}"
+          }],
+          "fieldConfig": {"defaults": {"unit": "s"}}
+        },
+        {
+          "id": 7, "type": "timeseries", "title": "Pod Restarts",
+          "gridPos": {"h": 6, "w": 12, "x": 0, "y": 12},
+          "targets": [{
+            "expr": "sum(increase(kube_pod_container_status_restarts_total[15m])) by (namespace, pod)",
+            "legendFormat": "{{namespace}}/{{pod}}"
+          }],
+          "fieldConfig": {"defaults": {"unit": "short"}}
+        },
+        {
+          "id": 8, "type": "timeseries", "title": "AIOps — Analysis Duration",
+          "gridPos": {"h": 6, "w": 12, "x": 12, "y": 12},
+          "targets": [{
+            "expr": "histogram_quantile(0.95, rate(aiops_analysis_duration_seconds_bucket[5m]))",
+            "legendFormat": "P95 analysis time"
+          }],
+          "fieldConfig": {"defaults": {"unit": "s"}}
+        }
+      ]
+    }

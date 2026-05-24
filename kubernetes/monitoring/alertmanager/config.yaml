@@ -1,0 +1,107 @@
+# =============================================================================
+# Alertmanager Configuration
+# Routes: critical → PagerDuty, warning → Slack, security → dedicated channel
+# Inhibition: suppress child alerts when parent is firing
+# =============================================================================
+
+global:
+  resolve_timeout: 5m
+  slack_api_url: "${SLACK_WEBHOOK_URL}"
+  pagerduty_url: "https://events.pagerduty.com/v2/enqueue"
+
+route:
+  group_by: ["alertname", "namespace", "service"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: slack-platform
+  routes:
+    # Critical alerts → PagerDuty (immediate page)
+    - matchers:
+        - severity = critical
+      receiver: pagerduty-critical
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: true   # Also send to Slack
+
+    # Security alerts → dedicated security channel
+    - matchers:
+        - team = security
+      receiver: slack-security
+      repeat_interval: 30m
+
+    # AIOps auto-remediation trigger
+    - matchers:
+        - trigger = auto-remediation
+      receiver: aiops-webhook
+      group_wait: 10s
+
+    # Warnings → Slack general channel
+    - matchers:
+        - severity = warning
+      receiver: slack-platform
+      repeat_interval: 4h
+
+receivers:
+  - name: slack-platform
+    slack_configs:
+      - channel: "#platform-alerts"
+        send_resolved: true
+        icon_emoji: ":bell:"
+        title: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }} — {{ .Alerts.Firing | len }} alert(s){{ end }}]'
+        text: |
+          {{ range .Alerts }}
+          *Alert:* {{ .Labels.alertname }}
+          *Severity:* {{ .Labels.severity }}
+          *Service:* {{ .Labels.service | default "N/A" }}
+          *Namespace:* {{ .Labels.namespace | default "N/A" }}
+          *Description:* {{ .Annotations.description }}
+          *Runbook:* {{ .Annotations.runbook_url | default "N/A" }}
+          {{ end }}
+
+  - name: slack-security
+    slack_configs:
+      - channel: "#security-alerts"
+        send_resolved: true
+        icon_emoji: ":rotating_light:"
+        title: "[SECURITY {{ .Status | toUpper }}] {{ .CommonLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+          *Rule:* {{ .Labels.alertname }}
+          *Namespace:* {{ .Labels.namespace }}
+          *Pod:* {{ .Labels.pod | default "N/A" }}
+          *Description:* {{ .Annotations.description }}
+          {{ end }}
+
+  - name: pagerduty-critical
+    pagerduty_configs:
+      - routing_key: "${PAGERDUTY_ROUTING_KEY}"
+        severity: critical
+        description: '{{ .CommonAnnotations.summary }}'
+        details:
+          firing: '{{ .Alerts.Firing | len }}'
+          resolved: '{{ .Alerts.Resolved | len }}'
+          namespace: '{{ .CommonLabels.namespace }}'
+          service: '{{ .CommonLabels.service }}'
+          runbook: '{{ .CommonAnnotations.runbook_url }}'
+
+  - name: aiops-webhook
+    webhook_configs:
+      - url: "http://aiops-engine.aiops.svc.cluster.local:8000/api/v1/events/prometheus"
+        send_resolved: true
+        max_alerts: 10
+
+inhibit_rules:
+  # Suppress pod-level alerts when node is down
+  - source_matchers:
+      - alertname = NodeNotReady
+    target_matchers:
+      - alertname =~ "Pod.*|Deployment.*|HighErrorRate|HighLatency.*"
+    equal: [cluster]
+
+  # Suppress warning when critical already firing for same service
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal: [alertname, namespace, service]

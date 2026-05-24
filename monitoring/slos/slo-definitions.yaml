@@ -1,0 +1,136 @@
+# =============================================================================
+# SLO Definitions — AI GitOps Platform
+# Format: Prometheus-compatible SLO configuration
+# Tool: sloth (https://sloth.dev) or manual PrometheusRules
+# =============================================================================
+
+version: "prometheus/v1"
+
+service: ai-gitops-platform
+
+slos:
+  # ---------------------------------------------------------------------------
+  # Frontend SLOs
+  # ---------------------------------------------------------------------------
+  - name: frontend-availability
+    description: "Frontend service availability — 99.9% monthly"
+    labels:
+      service: frontend
+      team: frontend
+      tier: "1"
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_requests_total{service="frontend",status=~"5.."}[{{.window}}]))
+        total_query: |
+          sum(rate(http_requests_total{service="frontend"}[{{.window}}]))
+    objective: 99.9
+    alerting:
+      page_alert:
+        labels: {severity: critical, routing: pagerduty}
+      ticket_alert:
+        labels: {severity: warning, routing: slack}
+
+  - name: frontend-latency-p95
+    description: "Frontend P95 latency < 300ms — 99% of requests"
+    labels:
+      service: frontend
+      team: frontend
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_request_duration_seconds_bucket{service="frontend",le="0.3"}[{{.window}}]))
+        total_query: |
+          sum(rate(http_request_duration_seconds_count{service="frontend"}[{{.window}}]))
+    objective: 99.0
+
+  # ---------------------------------------------------------------------------
+  # Auth Service SLOs
+  # ---------------------------------------------------------------------------
+  - name: auth-availability
+    description: "Auth service availability — 99.95%"
+    labels:
+      service: auth-service
+      team: backend
+      tier: "1"
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_requests_total{service="auth-service",status=~"5.."}[{{.window}}]))
+        total_query: |
+          sum(rate(http_requests_total{service="auth-service"}[{{.window}}]))
+    objective: 99.95
+
+  - name: auth-token-validation-latency
+    description: "Token validation P99 < 100ms"
+    labels:
+      service: auth-service
+      team: backend
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_request_duration_seconds_bucket{service="auth-service",path="/api/auth/validate",le="0.1"}[{{.window}}]))
+        total_query: |
+          sum(rate(http_request_duration_seconds_count{service="auth-service",path="/api/auth/validate"}[{{.window}}]))
+    objective: 99.0
+
+  # ---------------------------------------------------------------------------
+  # Payment Service SLOs (strictest — financial critical path)
+  # ---------------------------------------------------------------------------
+  - name: payment-availability
+    description: "Payment service availability — 99.99%"
+    labels:
+      service: payment-service
+      team: payments
+      tier: "0"
+      compliance: pci-dss
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_requests_total{service="payment-service",status=~"5.."}[{{.window}}]))
+        total_query: |
+          sum(rate(http_requests_total{service="payment-service"}[{{.window}}]))
+    objective: 99.99
+
+  - name: payment-processing-latency
+    description: "Payment intent creation P95 < 500ms"
+    labels:
+      service: payment-service
+      team: payments
+      tier: "0"
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_request_duration_seconds_bucket{service="payment-service",le="0.5"}[{{.window}}]))
+        total_query: |
+          sum(rate(http_request_duration_seconds_count{service="payment-service"}[{{.window}}]))
+    objective: 95.0
+
+  # ---------------------------------------------------------------------------
+  # AIOps Engine SLOs
+  # ---------------------------------------------------------------------------
+  - name: aiops-analysis-availability
+    description: "AIOps Engine API availability — 99.5%"
+    labels:
+      service: aiops-engine
+      team: platform
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_requests_total{service="aiops-engine",status=~"5.."}[{{.window}}]))
+        total_query: |
+          sum(rate(http_requests_total{service="aiops-engine"}[{{.window}}]))
+    objective: 99.5
+
+  - name: aiops-rca-latency
+    description: "RCA analysis P95 < 30 seconds (LLM-dependent)"
+    labels:
+      service: aiops-engine
+      team: platform
+    sli:
+      events:
+        error_query: |
+          sum(rate(aiops_analysis_duration_seconds_bucket{le="30"}[{{.window}}]))
+        total_query: |
+          sum(rate(aiops_analysis_duration_seconds_count[{{.window}}]))
+    objective: 95.0
