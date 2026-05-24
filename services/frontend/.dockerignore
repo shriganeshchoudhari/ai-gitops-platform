@@ -1,0 +1,7 @@
+**/node_modules
+**/build
+node_modules
+build
+.git
+.gemini/skills/node_modules
+src/src/skills

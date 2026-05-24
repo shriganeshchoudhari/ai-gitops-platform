@@ -2,7 +2,7 @@
 FROM node:20-alpine AS builder
 WORKDIR /build
 COPY src/package*.json ./
-RUN npm ci --only=production && npm cache clean --force
+RUN npm install --omit=dev && npm cache clean --force
 
 FROM node:20-alpine AS runtime
 ARG VERSION=1.0.0 BUILD_DATE GIT_COMMIT

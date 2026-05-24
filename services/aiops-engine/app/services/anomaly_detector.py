@@ -10,8 +10,12 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sklearn.ensemble import IsolationForest
-from sklearn.preprocessing import StandardScaler
+try:
+    from sklearn.ensemble import IsolationForest
+    from sklearn.preprocessing import StandardScaler
+    HAS_SKLEARN = True
+except ImportError:
+    HAS_SKLEARN = False
 import httpx
 
 from app.core.config import settings
@@ -48,8 +52,12 @@ class AnomalyDetectionService:
 
         for service in ["frontend", "auth-service", "payment-service",
                         "notification-service", "aiops-engine"]:
-            self._models[service] = IsolationForest(**default_config)
-            self._scalers[service] = StandardScaler()
+            if HAS_SKLEARN:
+                self._models[service] = IsolationForest(**default_config)
+                self._scalers[service] = StandardScaler()
+            else:
+                self._models[service] = None
+                self._scalers[service] = None
 
         self._initialized = True
         logger.info("Anomaly detection models initialized")
@@ -82,8 +90,8 @@ class AnomalyDetectionService:
             window_minutes=window_minutes,
         )
 
-        if not historical or len(historical) < 10:
-            logger.warning(f"Insufficient historical data for {service}, using z-score only")
+        if not HAS_SKLEARN or not historical or len(historical) < 10:
+            logger.warning(f"Bypassing Isolation Forest (scikit-learn unavailable={not HAS_SKLEARN}) or insufficient data for {service}, using z-score only")
             return await self._zscore_detection(current_metrics, historical or [])
 
         # 2. Extract feature vectors

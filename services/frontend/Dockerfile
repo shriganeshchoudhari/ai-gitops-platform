@@ -2,8 +2,9 @@
 FROM node:20-alpine AS builder
 WORKDIR /build
 COPY src/package*.json ./
-RUN npm ci
+RUN npm install
 COPY src/ .
+COPY .gemini/skills ./src/skills
 RUN npm run build
 
 FROM nginx:1.25-alpine AS runtime

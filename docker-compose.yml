@@ -7,7 +7,7 @@
 #   docker-compose logs -f auth-service      # Follow logs
 # =============================================================================
 
-version: "3.9"
+
 
 networks:
   platform:
@@ -156,7 +156,7 @@ services:
       args:
         VERSION: dev
     container_name: payment-service
-    ports: ["8082:3000"]
+    ports: ["8084:3000"]
     environment:
       NODE_ENV: development
       PORT: "3000"

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { DesignTokens } from '../.gemini/skills/design_tokens';
+import { DesignTokens } from './skills/design_tokens';
 
 // Standard fallback mock data for offline mode / external testing
 const MOCK_SERVICES = [

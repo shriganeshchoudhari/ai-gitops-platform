@@ -5,10 +5,9 @@ FROM golang:1.22-alpine AS builder
 WORKDIR /build
 RUN apk add --no-cache git ca-certificates
 
-COPY src/go.mod src/go.sum ./
-RUN go mod download
-
+COPY src/go.mod ./
 COPY src/ .
+RUN go mod tidy
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -ldflags="-w -s -X main.version=${VERSION:-1.0.0}" \
     -o /auth-service .
